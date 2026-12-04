@@ -1,239 +1,307 @@
-/*!
-    * Start Bootstrap - Creative v6.0.3 (https://startbootstrap.com/themes/creative)
-    * Copyright 2013-2020 Start Bootstrap
-    * Licensed under MIT (https://github.com/StartBootstrap/startbootstrap-creative/blob/master/LICENSE)
-    */
-    (function($) {
-  "use strict"; // Start of use strict
+const SUPPORTED_LANGS = ["pl", "en"];
+const DEFAULT_LANG = "pl";
+const STORAGE_KEY = "soliddev-lang";
+const EMAIL_ADDRESS = "contact@soliddev.pl";
 
-  // Smooth scrolling using jQuery easing
-  $('a.js-scroll-trigger[href*="#"]:not([href="#"])').click(function() {
-    if (location.pathname.replace(/^\//, '') == this.pathname.replace(/^\//, '') && location.hostname == this.hostname) {
-      var target = $(this.hash);
-      target = target.length ? target : $('[name=' + this.hash.slice(1) + ']');
-      if (target.length) {
-        $('html, body').animate({
-          scrollTop: (target.offset().top - 72)
-        }, 1000, "easeInOutExpo");
-        return false;
+const localeCache = new Map();
+let currentLang = DEFAULT_LANG;
+let currentTranslations = {};
+
+function detectInitialLanguage() {
+  const urlLang = new URLSearchParams(window.location.search).get("lang");
+  if (SUPPORTED_LANGS.includes(urlLang)) {
+    return urlLang;
+  }
+
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    if (SUPPORTED_LANGS.includes(saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
+
+  const browserLangs = (navigator.languages || [navigator.language || ""])
+    .map((lang) => lang.toLowerCase().split("-")[0]);
+
+  return browserLangs.find((lang) => SUPPORTED_LANGS.includes(lang)) || DEFAULT_LANG;
+}
+
+async function fetchTranslations(lang) {
+  if (localeCache.has(lang)) {
+    return localeCache.get(lang);
+  }
+
+  const response = await fetch(`./content/locales/${lang}.json`);
+  if (!response.ok) {
+    throw new Error(`Failed to load locale ${lang}: ${response.status}`);
+  }
+  const data = await response.json();
+  localeCache.set(lang, data);
+  return data;
+}
+
+function updateMetaTags(dict) {
+  if (dict["meta.title"]) {
+    document.title = dict["meta.title"];
+  }
+  const descMeta = document.querySelector('meta[name="description"]');
+  if (descMeta && dict["meta.description"]) {
+    descMeta.setAttribute("content", dict["meta.description"]);
+  }
+  const nav = document.querySelector(".site-nav");
+  if (nav && dict["nav.ariaLabel"]) {
+    nav.setAttribute("aria-label", dict["nav.ariaLabel"]);
+  }
+}
+
+function applyTranslations(lang, dict) {
+  currentLang = lang;
+  currentTranslations = dict;
+  document.documentElement.lang = lang;
+
+  updateMetaTags(dict);
+
+  document.querySelectorAll("[data-i18n]").forEach((element) => {
+    const key = element.getAttribute("data-i18n");
+    if (key && Object.hasOwn(dict, key)) {
+      element.textContent = dict[key];
+    }
+  });
+
+  document.querySelectorAll("[data-lang-btn]").forEach((button) => {
+    const isActive = button.getAttribute("data-lang-btn") === lang;
+    button.setAttribute("aria-pressed", String(isActive));
+  });
+}
+
+async function setLanguage(lang, { persist = false } = {}) {
+  if (!SUPPORTED_LANGS.includes(lang)) {
+    return;
+  }
+
+  if (persist) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, lang);
+    } catch {
+      // Ignore storage restrictions
+    }
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("lang")) {
+      url.searchParams.set("lang", lang);
+      window.history.replaceState(null, "", url);
+    }
+  }
+
+  try {
+    const dict = await fetchTranslations(lang);
+    applyTranslations(lang, dict);
+    scheduleNavMeasurement(true);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function initLanguageSwitcher() {
+  document.querySelectorAll("[data-lang-btn]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const targetLang = button.getAttribute("data-lang-btn");
+      if (targetLang && targetLang !== currentLang) {
+        setLanguage(targetLang, { persist: true });
       }
-    }
+    });
   });
+}
 
-  // Closes responsive menu when a scroll trigger link is clicked
-  $('.js-scroll-trigger').click(function() {
-    $('.navbar-collapse').collapse('hide');
-  });
+/* Responsive site navigation (Modern Web Guidance navbar pattern) */
+const header = document.getElementById("site-header");
+const headerInner = header?.querySelector(".header-inner");
+const menuButton = document.getElementById("menu-button");
+const siteMenu = document.getElementById("site-menu");
+const supportsPopover = Object.hasOwn(HTMLElement.prototype, "popover");
 
-  // Activate scrollspy to add active class to navbar items on scroll
-  $('body').scrollspy({
-    target: '#mainNav',
-    offset: 75
-  });
+let lastHeaderWidth = 0;
+let measureRaf = 0;
 
-  // Collapse Navbar
-  var navbarCollapse = function() {
-    if ($("#mainNav").offset().top > 100) {
-      $("#mainNav").addClass("navbar-scrolled");
+function isMenuOpen() {
+  if (!siteMenu) return false;
+  return supportsPopover ? siteMenu.matches(":popover-open") : siteMenu.classList.contains("is-open");
+}
+
+function closeMobileMenu() {
+  if (!siteMenu || header?.classList.contains("is-wide")) {
+    return;
+  }
+  if (supportsPopover && siteMenu.matches(":popover-open")) {
+    siteMenu.hidePopover();
+  } else {
+    siteMenu.classList.remove("is-open");
+    menuButton?.setAttribute("aria-expanded", "false");
+  }
+}
+
+function measureNavLayout(force = false) {
+  if (!header || !headerInner || !siteMenu || !menuButton) {
+    return;
+  }
+
+  const currentWidth = header.clientWidth;
+  const wasWide = header.classList.contains("is-wide");
+  if (!force && !wasWide && currentWidth <= lastHeaderWidth) {
+    return;
+  }
+  lastHeaderWidth = currentWidth;
+
+  const wasOpen = isMenuOpen();
+  header.classList.add("is-measuring", "is-wide");
+  const fitsInline = headerInner.scrollWidth <= headerInner.clientWidth;
+  header.classList.toggle("is-wide", fitsInline);
+
+  if (fitsInline) {
+    siteMenu.removeAttribute("popover");
+    siteMenu.classList.remove("is-open");
+    menuButton.setAttribute("aria-expanded", "false");
+  } else {
+    if (supportsPopover) {
+      siteMenu.setAttribute("popover", "auto");
+      if (wasOpen && !siteMenu.matches(":popover-open")) {
+        siteMenu.showPopover();
+      }
     } else {
-      $("#mainNav").removeClass("navbar-scrolled");
+      siteMenu.classList.toggle("is-open", wasOpen);
     }
-  };
-  // Collapse now if page is not at top
-  navbarCollapse();
-  // Collapse the navbar when page is scrolled
-  $(window).scroll(navbarCollapse);
+    menuButton.setAttribute("aria-expanded", String(isMenuOpen()));
+  }
 
+  cancelAnimationFrame(measureRaf);
+  measureRaf = requestAnimationFrame(() => {
+    header.classList.remove("is-measuring");
+  });
+}
 
-})(jQuery); // End of use strict
+function scheduleNavMeasurement(force = false) {
+  requestAnimationFrame(() => measureNavLayout(force));
+}
 
-const defaultLocale = "en";
-const supportedLocales = ["en", "pl"];
+function initResponsiveNav() {
+  if (!header || !siteMenu || !menuButton) {
+    return;
+  }
 
-const fullyQualifiedLocaleDefaults = {
-  en: "en-US",
-  pl: "pl-PL",
-};
-let locale;
-let translations = {};
+  if (supportsPopover) {
+    siteMenu.addEventListener("toggle", (event) => {
+      menuButton.setAttribute("aria-expanded", String(event.newState === "open"));
+    });
+  } else {
+    siteMenu.removeAttribute("popover");
+    menuButton.addEventListener("click", () => {
+      const nextOpen = !siteMenu.classList.contains("is-open");
+      siteMenu.classList.toggle("is-open", nextOpen);
+      menuButton.setAttribute("aria-expanded", String(nextOpen));
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && isMenuOpen()) {
+        closeMobileMenu();
+        menuButton.focus();
+      }
+    });
+    document.addEventListener("click", (event) => {
+      if (isMenuOpen() && !siteMenu.contains(event.target) && !menuButton.contains(event.target)) {
+        closeMobileMenu();
+      }
+    });
+  }
 
+  siteMenu.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => closeMobileMenu());
+  });
+
+  if (typeof ResizeObserver === "function") {
+    const resizeObserver = new ResizeObserver(() => measureNavLayout(false));
+    resizeObserver.observe(header);
+    resizeObserver.observe(siteMenu);
+  } else {
+    window.addEventListener("resize", () => scheduleNavMeasurement(false));
+  }
+
+  measureNavLayout(true);
+}
+
+/* Scrollspy (Modern Web Guidance scrollspy pattern) */
+function initScrollspy() {
+  const navLinks = Array.from(document.querySelectorAll(".site-menu a[href^='#']"));
+  const sections = Array.from(document.querySelectorAll("main section[id]"));
+  if (!navLinks.length || !sections.length) {
+    return;
+  }
+
+  if (CSS.supports("scroll-target-group: auto")) {
+    const syncAriaCurrent = () => {
+      const activeLink = document.querySelector(".site-menu a:target-current");
+      navLinks.forEach((link) => {
+        link.setAttribute("aria-current", link === activeLink ? "true" : "false");
+      });
+    };
+    syncAriaCurrent();
+    document.addEventListener("scrollend", syncAriaCurrent);
+    return;
+  }
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        const id = entry.target.getAttribute("id");
+        navLinks.forEach((link) => {
+          const isActive = link.getAttribute("href") === `#${id}`;
+          link.classList.toggle("target-current", isActive);
+          link.setAttribute("aria-current", String(isActive));
+        });
+      });
+    },
+    { rootMargin: "-35% 0px -55% 0px", threshold: 0 }
+  );
+
+  sections.forEach((section) => observer.observe(section));
+}
+
+/* Copy email action */
+function initCopyEmail() {
+  const copyBtn = document.getElementById("copy-email-btn");
+  const copyLabel = document.getElementById("copy-email-label");
+  const copyStatus = document.getElementById("copy-status");
+  if (!copyBtn || !copyLabel || !copyStatus) {
+    return;
+  }
+
+  let resetTimer = 0;
+
+  copyBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(EMAIL_ADDRESS);
+    } catch {
+      // Clipboard API may be unavailable on non-HTTPS origins
+    }
+
+    const copiedText = currentTranslations["contact.copied"] || (currentLang === "en" ? "Copied!" : "Skopiowano!");
+    copyLabel.textContent = copiedText;
+    copyStatus.textContent = `${EMAIL_ADDRESS} — ${copiedText}`;
+
+    clearTimeout(resetTimer);
+    resetTimer = window.setTimeout(() => {
+      copyLabel.textContent = currentTranslations["contact.copy"] || (currentLang === "en" ? "Copy email" : "Kopiuj e-mail");
+    }, 2000);
+  });
+}
+
+/* Bootstrap app */
 document.addEventListener("DOMContentLoaded", () => {
-  const initialLocale = supportedOrDefault(
-      browserLocales(true),
-  );
+  initLanguageSwitcher();
+  initResponsiveNav();
+  initScrollspy();
+  initCopyEmail();
 
-  setLocale(initialLocale);
-
-  bindLocaleSwitcher(initialLocale);
+  const initialLang = detectInitialLanguage();
+  setLanguage(initialLang);
 });
-
-async function setLocale(newLocale) {
-  if (newLocale === locale) return;
-
-  const newTranslations = await fetchTranslationsFor(newLocale);
-
-  locale = newLocale;
-  translations = newTranslations;
-  document.documentElement.lang = newLocale;
-  document.documentElement.dir = dir(newLocale);
-
-  translatePage();
-}
-
-async function fetchTranslationsFor(newLocale) {
-  const response = await fetch(`/content/locales/${newLocale}.json`);
-  return await response.json();
-}
-
-// Replace the inner text of all elements with the
-// data-i18n-key attribute to translations corresponding
-// to their data-i18n-key
-function translatePage() {
-  document
-      .querySelectorAll("[data-i18n-key]")
-      .forEach((el) => translateElement(el));
-}
-
-// Replace the inner text of the given HTML element
-// with the translation in the active locale,
-// corresponding to the element's data-i18n-key
-function translateElement(element) {
-  const key = element.getAttribute("data-i18n-key");
-
-  const options =
-      JSON.parse(element.getAttribute("data-i18n-opt")) || {};
-
-  element.innerText = translate(key, options);
-}
-
-function translate(key, interpolations = {}) {
-  const message = translations[key];
-
-  if (key.endsWith("-plural")) {
-    return interpolate(
-        pluralFormFor(message, interpolations.count),
-        interpolations,
-    );
-  }
-
-  return interpolate(message, interpolations);
-}
-
-// Convert a message like "Hello, {name}" to "Hello, Chad"
-// where the given interpolations object is {name: "Chad"}
-function interpolate(message, interpolations) {
-  return Object.keys(interpolations).reduce(
-      (interpolated, key) => {
-        const value = formatDate(
-            formatNumber(interpolations[key]),
-        );
-
-        return interpolated.replace(
-            new RegExp(`{\s*${key}\s*}`, "g"),
-            value,
-        );
-      },
-      message,
-  );
-}
-
-/*
-  Given a value object like
-  {
-    "number" : 300000,
-    "style": "currency",
-    "currency": "EUR"
-  } and that the current locale is en, returns "€300,000.00"
-*/
-function formatNumber(value) {
-  if (typeof value === "object" && value.number) {
-    const { number, ...options } = value;
-
-    return new Intl.NumberFormat(
-        fullyQualifiedLocaleDefaults[locale],
-        options,
-    ).format(number);
-  } else {
-    return value;
-  }
-}
-
-/*
-  Given a value object like
-  {
-    "date": "2021-12-05 15:29:00",
-    "dateStyle": "long",
-    "timeStyle": "short"
-  } and that the current locale is en,
-  returns "December 5, 2021 at 3:29 PM"
-*/
-function formatDate(value) {
-  if (typeof value === "object" && value.date) {
-    const { date, ...options } = value;
-
-    const parsedDate =
-        typeof date === "string" ? Date.parse(date) : date;
-
-    return new Intl.DateTimeFormat(
-        fullyQualifiedLocaleDefaults[locale],
-        options,
-    ).format(parsedDate);
-  } else {
-    return value;
-  }
-}
-
-/*
-  Given a forms object like
-  {
-    "zero": "No articles",
-    "one": "One article",
-    "other": "{count} articles"
-  } and a count of 1, returns "One article"
-*/
-function pluralFormFor(forms, count) {
-  const matchingForm = new Intl.PluralRules(locale).select(
-      count,
-  );
-
-  return forms[matchingForm];
-}
-
-function isSupported(locale) {
-  return supportedLocales.indexOf(locale) > -1;
-}
-
-// Retrieve the first locale we support from the given
-// array, or return our default locale
-function supportedOrDefault(locales) {
-  return locales.find(isSupported) || defaultLocale;
-}
-
-function dir(locale) {
-  return locale === "ar" ? "rtl" : "ltr";
-}
-
-function bindLocaleSwitcher(initialValue) {
-  const switcher = document.querySelector(
-      "[data-i18n-switcher]",
-  );
-
-  switcher.value = initialValue;
-
-  switcher.onchange = (e) => {
-    setLocale(e.target.value);
-  };
-}
-
-/**
- * Retrieve user-preferred locales from browser
- *
- * @param {boolean} languageCodeOnly - when true, returns
- * ["en", "fr"] instead of ["en-US", "fr-FR"]
- * @returns array | undefined
- */
-function browserLocales(languageCodeOnly = false) {
-  return navigator.languages.map((locale) =>
-      languageCodeOnly ? locale.split("-")[0] : locale,
-  );
-}
