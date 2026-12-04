@@ -305,5 +305,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initCopyEmail();
 
   const initialLang = detectInitialLanguage();
-  setLanguage(initialLang);
+  if (initialLang !== DEFAULT_LANG) {
+    setLanguage(initialLang);
+  }
 });
