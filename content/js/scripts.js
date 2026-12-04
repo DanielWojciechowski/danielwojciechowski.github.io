@@ -2,6 +2,7 @@ const SUPPORTED_LANGS = ["pl", "en"];
 const DEFAULT_LANG = "pl";
 const STORAGE_KEY = "soliddev-lang";
 const EMAIL_ADDRESS = "contact@soliddev.pl";
+const ASSET_VERSION = new URL(import.meta.url).searchParams.get("v");
 
 const localeCache = new Map();
 let currentLang = DEFAULT_LANG;
@@ -33,7 +34,8 @@ async function fetchTranslations(lang) {
     return localeCache.get(lang);
   }
 
-  const response = await fetch(`./content/locales/${lang}.json`);
+  const versionSuffix = ASSET_VERSION ? `?v=${encodeURIComponent(ASSET_VERSION)}` : "";
+  const response = await fetch(`./content/locales/${lang}.json${versionSuffix}`);
   if (!response.ok) {
     throw new Error(`Failed to load locale ${lang}: ${response.status}`);
   }
